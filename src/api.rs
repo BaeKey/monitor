@@ -3564,12 +3564,13 @@ mod tests {
             serde_json::from_slice::<Value>(&body(read(short).await).await).unwrap()
         };
 
-        assert_eq!(stored("default").await, json!({}), "nothing saved reads as no overrides");
+        let builtin = crate::frontend::builtin_short();
+        assert_eq!(stored(builtin).await, json!({}), "nothing saved reads as no overrides");
         let values = json!({"notice": "维护中", "show_price": false});
         let other = json!({"notice": "极光"});
-        assert_eq!(save("default", &values).await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(save(builtin, &values).await.status(), StatusCode::NO_CONTENT);
         assert_eq!(save("aurora", &other).await.status(), StatusCode::NO_CONTENT);
-        assert_eq!(stored("default").await, values, "each theme keeps its own settings");
+        assert_eq!(stored(builtin).await, values, "each theme keeps its own settings");
         assert_eq!(stored("aurora").await, other);
 
         let missing = save("solar", &values).await;
@@ -3579,7 +3580,7 @@ mod tests {
 
         app.db.set("public_page", "off").unwrap();
         assert_eq!(
-            read("default").await.status(),
+            read(builtin).await.status(),
             StatusCode::UNAUTHORIZED,
             "a closed status page hides them too"
         );
@@ -4724,7 +4725,7 @@ mod tests {
             base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n")
         );
         for (key, accepted, refused) in [
-            ("theme", "default", "not-installed"),
+            ("theme", crate::frontend::builtin_short(), "not-installed"),
             ("github_proxy", "https://mirror.example/", "http://mirror.example/"),
             ("favicon", png.as_str(), "data:image/png;base64,aGVsbG8="),
             ("touch_icon", png.as_str(), "data:text/html;base64,aGVsbG8="),
