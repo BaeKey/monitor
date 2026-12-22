@@ -87,7 +87,7 @@ pub struct Theme {
 pub async fn serve(State(app): State<Shared>, headers: HeaderMap, uri: Uri) -> Response {
     let known = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
     let path = uri.path().trim_start_matches('/');
-    respond(&app, path, uri.query(), known, &headers, &|html| stamp_icons(&app, html))
+    respond(&app, path, uri.query(), known, &headers, &|html| shell(&app, html, path.starts_with("admin/")))
 }
 
 /// What `serve` answers for `path`. `shell` rewrites the HTML shell on its way
@@ -120,8 +120,8 @@ fn respond(
     // filed the moment a navigation starts. Renamed first, the entry kept the
     // icon it last had and flashed it on every visit.
     if path == "admin" || path == "admin/" {
-        let first = "/admin/nodes";
-        return Redirect::to(&query.map_or(first.to_owned(), |q| format!("{first}?{q}"))).into_response();
+        let first = app.with_base("/admin/nodes");
+        return Redirect::to(&query.map_or(first.clone(), |q| format!("{first}?{q}"))).into_response();
     }
     if let Some(path) = path.strip_prefix("admin/") {
         return embedded::<AdminAssets>(
@@ -148,6 +148,46 @@ fn respond(
     )
 }
 
+/// Injects `<base href>` right after `<head>` before ETag calculation: always
+/// `<prefix>/admin/` for the panel (which uses relative Vite assets), and
+/// `<prefix>/` for public themes when deployed under a subpath (per HTML5, the
+/// first `<base>` wins over any root fallback such as `<base href="/" />`).
+fn shell(app: &App, html: Vec<u8>, admin: bool) -> Vec<u8> {
+    let html = stamp_icons(app, html, admin);
+    let base_path = app.base_path();
+    if !admin && base_path.is_empty() {
+        return html;
+    }
+    let text = match String::from_utf8(html) {
+        Ok(text) => text,
+        Err(e) => return e.into_bytes(),
+    };
+    let Some(pos) = head_end(&text) else {
+        return text.into_bytes();
+    };
+    let href = if admin { format!("{base_path}/admin/") } else { format!("{base_path}/") };
+    let href = href.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut out = String::with_capacity(text.len() + href.len() + 16);
+    out.push_str(&text[..pos]);
+    out.push_str("<base href=\"");
+    out.push_str(&href);
+    out.push_str("\">");
+    out.push_str(&text[pos..]);
+    out.into_bytes()
+}
+
+fn head_end(html: &str) -> Option<usize> {
+    let lower = html.to_ascii_lowercase();
+    for (i, _) in lower.match_indices("<head") {
+        let after = i + 5;
+        if html.as_bytes().get(after).is_some_and(|b| *b == b'>' || b.is_ascii_whitespace()) {
+            let close = html[after..].find('>')?;
+            return Some(after + close + 1);
+        }
+    }
+    None
+}
+
 /// Names each icon in an HTML shell after the bytes served for it -- the ETag,
 /// which is their digest -- as the build already names everything under
 /// `assets/`. The URL a theme writes is fixed while what it serves is not: a
@@ -155,20 +195,31 @@ fn respond(
 /// icon by its URL and, on an ordinary navigation, shows the one it holds
 /// without asking again, whatever the cache headers say; only a reload fetches
 /// it anew.
-fn stamp_icons(app: &App, html: Vec<u8>) -> Vec<u8> {
+fn stamp_icons(app: &App, html: Vec<u8>, admin: bool) -> Vec<u8> {
     let mut text = match String::from_utf8(html) {
         Ok(text) => text,
         Err(e) => return e.into_bytes(),
     };
     for path in ["favicon.svg", "admin/favicon.svg", "apple-touch-icon.png", "admin/apple-touch-icon.png"] {
-        let quoted = format!("\"/{path}\"");
-        if !text.contains(&quoted) {
-            continue;
+        for prefix in ["/", "./"] {
+            let quoted = format!("\"{prefix}{path}\"");
+            if !text.contains(&quoted) {
+                continue;
+            }
+            let target = if admin && prefix == "./" && !path.starts_with("admin/") {
+                format!("admin/{path}")
+            } else {
+                path.to_owned()
+            };
+            let served = respond(app, &target, None, None, &HeaderMap::new(), &|html| html);
+            let Some(etag) = served.headers().get(header::ETAG).and_then(|v| v.to_str().ok()) else {
+                continue;
+            };
+            text = text.replace(
+                &quoted,
+                &format!("\"{prefix}{path}?v={}\"", etag.trim_matches('"').get(..8).unwrap_or(etag)),
+            );
         }
-        let served = respond(app, path, None, None, &HeaderMap::new(), &|html| html);
-        let Some(etag) = served.headers().get(header::ETAG).and_then(|v| v.to_str().ok()) else { continue };
-        text = text
-            .replace(&quoted, &format!("\"/{path}?v={}\"", etag.trim_matches('"').get(..8).unwrap_or(etag)));
     }
     text.into_bytes()
 }
@@ -1181,7 +1232,7 @@ mod tests {
     fn the_shell_names_each_icon_after_what_it_serves() {
         let app = App::for_test(crate::db::Db::open(":memory:").unwrap());
         let html = br#"<link rel="icon" href="/favicon.svg" /><link rel="apple-touch-icon" href="/apple-touch-icon.png" />"#;
-        let shell = || String::from_utf8(stamp_icons(&app, html.to_vec())).unwrap();
+        let shell = || String::from_utf8(stamp_icons(&app, html.to_vec(), false)).unwrap();
         let before = shell();
         assert!(
             before.contains(r#"href="/favicon.svg?v="#)

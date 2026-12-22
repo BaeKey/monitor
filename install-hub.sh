@@ -618,7 +618,8 @@ monitor hub 安装器
 
   --port <n>     本机监听端口，默认 $PORT
   --site <url>   一般不用填。面板拼安装命令用的是浏览器地址栏，配好反代
-                 用域名访问就自动对了。三种情况要填：节点该连的域名和你
+                 用域名访问就自动对了。子路径部署时必填，例如
+                 https://example.com/monitor。其他情况：节点该连的域名和你
                  进面板的域名不是同一个；走 SSH 隧道进面板（地址栏是
                  127.0.0.1，节点连不上它）；反代不发 X-Forwarded-Proto
                  （那时会话 cookie 拿不到 Secure 标志）
@@ -652,7 +653,7 @@ while [ $# -gt 0 ]; do
 done
 
 check_port "$PORT"
-# The same form `api::https_domain` measures --site against on the hub, checked
+# The same form `api::https_site` measures --site against on the hub, checked
 # here because this is where the value is entered. A hub started with a value it
 # refuses starts normally and then declines to add or install any node, which
 # surfaces only in the journal and the panel, long after the value was typed.
@@ -664,7 +665,16 @@ if [ -n "$SITE" ]; then
 	esac
 	rest="${SITE#https://}"
 	case "$rest" in
-	*/*) die "--site 后面不能带路径，只要 https://域名[:端口]：$SITE" ;;
+	*\?* | *\#* | *\\* | *\;* | *[[:space:]]* | *[[:cntrl:]]* | *\"* | *\'* | *\$* | *%*)
+		die "--site 不能带查询参数、片段、空白或特殊字符：$SITE"
+		;;
+	*//* | */.. | */../*)
+		die "--site 路径不能包含 // 或 ..：$SITE"
+		;;
+	esac
+	# Check credentials and IPs in the authority, not in the optional path.
+	rest="${rest%%/*}"
+	case "$rest" in
 	*@*) die "--site 里不能带用户名：$SITE" ;;
 	"["*) die "--site 必须是域名，不能是 IP 地址：$SITE" ;;
 	esac
