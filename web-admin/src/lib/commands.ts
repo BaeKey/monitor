@@ -40,9 +40,3 @@ export function registerCommand(site: string, key: string, seconds: number | und
 export function uninstallCommand(site: string) {
   return scriptCommand(site, () => ["--uninstall"])
 }
-
-// Also the same for every node: install.sh reads the token and the hub address
-// from the machine's own env file.
-export function upgradeCommand(site: string) {
-  return scriptCommand(site, () => ["--upgrade"])
-}
