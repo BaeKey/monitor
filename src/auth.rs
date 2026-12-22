@@ -142,8 +142,8 @@ pub fn authed(app: &App, headers: &HeaderMap) -> bool {
     cookie_value(headers, COOKIE).is_some_and(|token| app.db.session_valid(&sha256(&token)))
 }
 
-fn set_cookie(name: &str, value: &str, max_age: i64, secure: bool) -> String {
-    let mut cookie = format!("{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}");
+fn set_cookie(name: &str, value: &str, path: &str, max_age: i64, secure: bool) -> String {
+    let mut cookie = format!("{name}={value}; HttpOnly; SameSite=Lax; Path={path}; Max-Age={max_age}");
     if secure {
         cookie.push_str("; Secure");
     }
@@ -167,7 +167,7 @@ pub fn issued_at(expires_at: i64) -> i64 {
 pub fn issue_session(app: &App, headers: &HeaderMap) -> Result<String> {
     let token = random_token();
     app.db.create_session(&sha256(&token), Utc::now().timestamp() + SESSION_DAYS * 86_400)?;
-    Ok(set_cookie(COOKIE, &token, SESSION_DAYS * 86_400, app.secure_cookies(headers)))
+    Ok(set_cookie(COOKIE, &token, &app.cookie_path(), SESSION_DAYS * 86_400, app.secure_cookies(headers)))
 }
 
 #[derive(Deserialize)]
@@ -212,7 +212,7 @@ pub async fn logout(State(app): State<crate::Shared>, headers: HeaderMap) -> Res
     }
     with_cookies(
         Json(serde_json::json!({"ok": true})),
-        [set_cookie(COOKIE, "", 0, app.secure_cookies(&headers))],
+        [set_cookie(COOKIE, "", &app.cookie_path(), 0, app.secure_cookies(&headers))],
     )
 }
 
@@ -226,7 +226,8 @@ pub async fn github_start(State(app): State<crate::Shared>, headers: HeaderMap) 
     let url = format!(
         "https://github.com/login/oauth/authorize?client_id={client_id}&scope=read:user&state={state}"
     );
-    with_cookies(Redirect::to(&url), [set_cookie(STATE_COOKIE, &state, 600, app.secure_cookies(&headers))])
+    let cookie = set_cookie(STATE_COOKIE, &state, &app.cookie_path(), 600, app.secure_cookies(&headers));
+    with_cookies(Redirect::to(&url), [cookie])
 }
 
 /// Every field is optional. With required fields axum would reject a malformed
@@ -290,7 +291,7 @@ pub async fn github_callback(
     };
     app.github_callbacks.succeeded();
     crate::notify::signed_in(&app, &format!("GitHub {user}"), client_ip(&app, &headers, peer.ip()));
-    with_cookies(Redirect::to("/admin/nodes"), [clear_state(&app, &headers), session])
+    with_cookies(Redirect::to(&app.with_base("/admin/nodes")), [clear_state(&app, &headers), session])
 }
 
 /// Redirects the browser back to the sign-in page with the reason, rather than
@@ -313,8 +314,8 @@ fn unverified(app: &App, headers: &HeaderMap, e: anyhow::Error) -> Response {
 
 fn back_to_sign_in(app: &App, headers: &HeaderMap, e: &anyhow::Error) -> Response {
     let reason = e.downcast_ref::<Shown>().map_or(crate::api::INTERNAL, |shown| shown.0.as_str());
-    let cookie = failure_cookie(reason, app.secure_cookies(headers));
-    with_cookies(Redirect::to("/admin/nodes"), [clear_state(app, headers), cookie])
+    let cookie = failure_cookie(app, reason, app.secure_cookies(headers));
+    with_cookies(Redirect::to(&app.with_base("/admin/nodes")), [clear_state(app, headers), cookie])
 }
 
 /// Carries a failed sign-in's reason to the sign-in page, which reads it once
@@ -323,8 +324,9 @@ fn back_to_sign_in(app: &App, headers: &HeaderMap, e: &anyhow::Error) -> Respons
 /// cookie for this one. Readable by script, scoped to the panel, and
 /// short-lived so a later visit does not show a stale reason. The panel deletes
 /// it by writing the same name and Path.
-fn failure_cookie(reason: &str, secure: bool) -> String {
-    let mut cookie = format!("{FAILURE_COOKIE}={}; SameSite=Lax; Path=/admin; Max-Age=60", urlencode(reason));
+fn failure_cookie(app: &App, reason: &str, secure: bool) -> String {
+    let path = app.with_base("/admin");
+    let mut cookie = format!("{FAILURE_COOKIE}={}; SameSite=Lax; Path={path}; Max-Age=60", urlencode(reason));
     if secure {
         cookie.push_str("; Secure");
     }
@@ -332,7 +334,7 @@ fn failure_cookie(reason: &str, secure: bool) -> String {
 }
 
 fn clear_state(app: &App, headers: &HeaderMap) -> String {
-    set_cookie(STATE_COOKIE, "", 0, app.secure_cookies(headers))
+    set_cookie(STATE_COOKIE, "", &app.cookie_path(), 0, app.secure_cookies(headers))
 }
 
 /// Attaches several `Set-Cookie` headers to one response. An array of header
@@ -865,14 +867,14 @@ mod tests {
     /// the browser returns them in.
     #[test]
     fn a_session_cookie_goes_out_locked_down_alongside_others_and_parses_back() {
-        let session = set_cookie(COOKIE, "abc123", 3_600, true);
+        let session = set_cookie(COOKIE, "abc123", "/", 3_600, true);
         assert!(session.contains("HttpOnly") && session.contains("SameSite=Lax"));
         assert!(session.contains("Secure"));
-        assert!(!set_cookie(COOKIE, "abc123", 3_600, false).contains("Secure"));
+        assert!(!set_cookie(COOKIE, "abc123", "/", 3_600, false).contains("Secure"));
 
         // axum applies an array of header tuples with insert(), keeping only the
         // last Set-Cookie; this helper appends instead.
-        let response = with_cookies(StatusCode::OK, [session, set_cookie(STATE_COOKIE, "s", 0, true)]);
+        let response = with_cookies(StatusCode::OK, [session, set_cookie(STATE_COOKIE, "s", "/", 0, true)]);
         let set: Vec<_> = response.headers().get_all(header::SET_COOKIE).iter().collect();
         assert_eq!(set.len(), 2, "both cookies must reach the browser");
         // Empty entries are skipped rather than emitting a blank header.
@@ -1013,5 +1015,36 @@ mod tests {
         }
         assert!(throttle.locked(ip("2001:db8:1:2:ffff::1")));
         assert!(!throttle.locked(ip("2001:db8:1:3::1")));
+    }
+
+    #[tokio::test]
+    async fn subpath_scopes_cookies_and_oauth_redirects() {
+        let root = App::for_test(crate::db::Db::open(":memory:").unwrap());
+        let root_cookie = issue_session(&root, &HeaderMap::new()).unwrap();
+        assert!(root_cookie.contains("Path=/;"), "{root_cookie}");
+
+        let mut app = App::for_test(crate::db::Db::open(":memory:").unwrap());
+        app.site = "https://example.com/monitor/nested/".into();
+        let session = issue_session(&app, &HeaderMap::new()).unwrap();
+        assert!(session.contains("Path=/monitor/nested;"), "{session}");
+
+        let app = std::sync::Arc::new(app);
+        let query = serde_urlencoded::from_str("error=access_denied").unwrap();
+        let response = github_callback(State(app), peer(), HeaderMap::new(), Query(query)).await;
+        assert_eq!(response.headers()[header::LOCATION], "/monitor/nested/admin/nodes");
+        let cookies: Vec<_> =
+            response.headers().get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap()).collect();
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.starts_with("monitor_oauth_state=;") && c.contains("Path=/monitor/nested;")),
+            "{cookies:?}"
+        );
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.starts_with("monitor_login_error=") && c.contains("Path=/monitor/nested/admin;")),
+            "{cookies:?}"
+        );
     }
 }

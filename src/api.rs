@@ -930,7 +930,7 @@ async fn stream_live(app: Shared, mut socket: WebSocket, session: Option<String>
 /// reads the panel rather than the journal.
 const PROVISIONING_DENIED: &str = "请通过 HTTPS 域名访问面板后添加或安装节点；\
      从隧道或回环地址进面板时，给 hub 加 --site 指定节点可达的域名；\
-     --site 必须是 https:// 加域名，不能是 IP、不能带路径";
+     --site 必须是 https:// 加域名，不能是 IP（可带子路径，不能含查询参数或片段）";
 
 /// Every browser sends `Origin` with these writes, so its absence points at a
 /// proxy clearing it. The panel judges from its own address bar and offers the
@@ -952,16 +952,35 @@ fn loopback_origin(origin: &str) -> bool {
         && (host == "localhost" || host.ends_with(".localhost") || ip.is_ok_and(|ip| ip.is_loopback()))
 }
 
-pub(crate) fn https_domain(site: &str) -> Option<reqwest::Url> {
+fn https_base(site: &str) -> Option<reqwest::Url> {
     let url = reqwest::Url::parse(site).ok()?;
     (url.scheme() == "https"
         && url.domain().is_some_and(|d| d != "localhost" && !d.ends_with(".localhost"))
         && url.username().is_empty()
         && url.password().is_none()
-        && url.path() == "/"
         && url.query().is_none()
         && url.fragment().is_none())
     .then_some(url)
+}
+
+pub(crate) fn https_origin(origin: &str) -> Option<reqwest::Url> {
+    https_base(origin).filter(|url| url.path() == "/")
+}
+
+pub(crate) fn https_site(site: &str) -> Option<reqwest::Url> {
+    if site.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let raw_path = site.split_once("://")?.1.split_once('/').map_or("", |(_, p)| p);
+    if raw_path.starts_with('/')
+        || raw_path.contains("//")
+        || raw_path.contains('\\')
+        || raw_path.contains(';')
+        || raw_path.split('/').any(|seg| seg.to_ascii_lowercase().replace("%2e", ".") == "..")
+    {
+        return None;
+    }
+    https_base(site).filter(|url| !url.path().contains("//") && !url.path().contains(';'))
 }
 
 /// Whether the browser sending this request is on an https domain entry, which
@@ -978,7 +997,7 @@ pub(crate) fn https_domain(site: &str) -> Option<reqwest::Url> {
 /// `Origin` crosses all of them unchanged, and a page cannot forge its own.
 ///
 /// `--site` is measured by the same rule, because it takes this origin's place
-/// in the command: an IP or a path there is refused however the panel is
+/// in the command: an IP there is refused however the panel is
 /// reached. It also answers for the one entry this origin cannot: a panel opened
 /// over a tunnel reads `http://127.0.0.1:PORT`, which names no address a node
 /// could reach, while `--site` names one and the tunnel carries the session
@@ -986,7 +1005,7 @@ pub(crate) fn https_domain(site: &str) -> Option<reqwest::Url> {
 ///
 /// The error is the message the panel shows.
 fn provisioning_allowed(app: &App, headers: &HeaderMap) -> Result<(), &'static str> {
-    if !app.site.is_empty() && https_domain(&app.site).is_none() {
+    if !app.site.is_empty() && https_site(&app.site).is_none() {
         debug!("provisioning refused: --site {:?} is not an https domain entry", app.site);
         return Err(PROVISIONING_DENIED);
     }
@@ -994,7 +1013,7 @@ fn provisioning_allowed(app: &App, headers: &HeaderMap) -> Result<(), &'static s
         debug!("provisioning refused: the request carries no readable Origin");
         return Err(ORIGIN_MISSING);
     };
-    if https_domain(origin).is_none() && !(loopback_origin(origin) && !app.site.is_empty()) {
+    if https_origin(origin).is_none() && !(loopback_origin(origin) && !app.site.is_empty()) {
         debug!("provisioning refused: Origin {origin:?} is not an https domain entry");
         return Err(PROVISIONING_DENIED);
     }
@@ -2741,17 +2760,31 @@ mod tests {
         assert!(app.db.nodes().unwrap().is_empty());
         assert!(app.db.get("register_key").is_none());
 
+        // Paths are public deployment prefixes, not part of the browser Origin.
+        assert!(https_origin("https://monitor.example.com/monitor").is_none());
+        for site in ["https://monitor.example.com/monitor", "https://monitor.example.com/a/b/"] {
+            assert!(https_site(site).is_some(), "{site}");
+            assert!(provisioning_allowed(&app_with_site(site), &good).is_ok(), "{site}");
+        }
+
         // --site takes the origin's place in the command, so one that is not an
         // https domain refuses every entry.
         for site in [
             "http://monitor.example.com",
             "https://198.51.100.1",
             "https://user@monitor.example.com",
-            "https://monitor.example.com/path",
+            "https://monitor.example.com/path?query=1",
+            "https://monitor.example.com/path#fragment",
+            "https://monitor.example.com/a/../b",
+            "https://monitor.example.com/a//b",
+            "https://monitor.example.com/a;b",
+            "https://monitor.example.com/%2e%2e/b",
+            "https://monitor.example.com/a\nb",
+            "https://monitor.example.com//other",
             "https://localhost",
             "https://hub.localhost",
         ] {
-            assert!(https_domain(site).is_none());
+            assert!(https_site(site).is_none());
             assert_eq!(provisioning_allowed(&app_with_site(site), &good), Err(PROVISIONING_DENIED), "{site}");
         }
     }
