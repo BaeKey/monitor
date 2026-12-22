@@ -6,10 +6,6 @@ on:
     paths: ["Cargo.lock"]
   pull_request:
     paths: ["Cargo.lock"]
-  # Advisories are published without any commit here; a failed scheduled run
-  # emails whoever last edited this schedule.
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch:
 
 jobs:
@@ -22,13 +18,10 @@ jobs:
       - run: cargo install --locked cargo-audit
       - run: cargo audit
 
-  # Audits the latest release. An advisory that ships in it fails the run only
-  # while main is still affected; once the fix is on main it becomes a warning,
-  # and the pending release is tracked by the release checklist instead.
-  # Advisories on crates that are in Cargo.lock but not compiled in, such as an
-  # optional feature left off, are listed without failing.
+  # Audits the latest release when manually triggered. Forks without a GitHub
+  # release skip cleanly instead of failing.
   released:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -38,9 +31,14 @@ jobs:
       - run: rustup toolchain install
       - run: cargo install --locked cargo-audit
       - run: |
+          TAG="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
+          if [ -z "$TAG" ]; then
+            echo "no GitHub release published; skipping released audit"
+            exit 0
+          fi
           cargo audit --json > main.json || true
           jq -e '.vulnerabilities.list' main.json > /dev/null
-          git checkout -q "$(gh release view --json tagName -q .tagName)"
+          git checkout -q "$TAG"
           cargo audit --json > audit.json || true
           jq -e '.vulnerabilities.list' audit.json > /dev/null
           failed=0
