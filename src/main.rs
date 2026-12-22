@@ -131,6 +131,30 @@ impl App {
         Self::new(db, String::new(), PathBuf::from("themes"), tokio::sync::mpsc::channel(1).0)
     }
 
+    /// External path only: the reverse proxy strips it before forwarding to us.
+    /// Reuses [`api::https_site`] so an invalid `--site` falls back to the root
+    /// prefix instead of leaking into `<base>`, redirects, or cookie `Path`.
+    pub fn base_path(&self) -> String {
+        crate::api::https_site(&self.site)
+            .map(|url| url.path().trim_end_matches('/').to_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn with_base(&self, path: &str) -> String {
+        format!("{}{path}", self.base_path())
+    }
+
+    /// Cookie `Path` scoped to the deployment prefix (RFC 6265: `/monitor`
+    /// matches `/monitor` and `/monitor/*`, never `/monitoring`).
+    pub fn cookie_path(&self) -> String {
+        let base = self.base_path();
+        if base.is_empty() {
+            "/".into()
+        } else {
+            base
+        }
+    }
+
     pub fn public_page(&self) -> bool {
         self.db.get("public_page").as_deref() != Some("off")
     }
@@ -471,7 +495,8 @@ fn parse_args() -> Result<Args> {
                      --listen defaults to [::]:28080, one socket serving IPv6 and IPv4\n\
                      both; where the kernel has no dual-stack sockets it is 0.0.0.0:28080.\n\
                      --themes defaults to a themes/ directory beside the database.\n\
-                     --site is the https:// domain agents should use. Left out, the hub\n\
+                     --site is the https:// URL agents should use (an optional path is allowed).\n\
+                     For a subpath, the reverse proxy must strip that prefix. Left out, the hub\n\
                      answers on whatever ip:port it is asked, and the panel builds install\n\
                      commands from the address in the browser's bar, which behind a TLS\n\
                      reverse proxy is already right. It is needed where agents reach the\n\
@@ -628,11 +653,11 @@ async fn run() -> Result<()> {
     // error: the hub still serves everything else, and an operator upgrading
     // into this check should not lose a running hub. `install-hub.sh` refuses
     // the same values where they are entered.
-    if !args.site.is_empty() && api::https_domain(&args.site).is_none() {
+    if !args.site.is_empty() && api::https_site(&args.site).is_none() {
         warn!(
             "--site {} is not an https domain entry, so adding and installing nodes will be refused \
              however the panel is reached: it has to be https://, a domain rather than an address, \
-             and nothing after the host",
+             with an optional path and no query, fragment, or ..",
             args.site
         );
     }
