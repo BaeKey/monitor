@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 
-import { Field } from "@/components/common"
+import { ConfirmDialog, Field, SwitchRow } from "@/components/common"
 import { api } from "@/lib/api"
 import { useSettings } from "@/lib/settings"
 
@@ -78,10 +78,20 @@ function Sessions({ rows, reload }: { rows: Session[]; reload: () => void }) {
 
 // The ways into this panel, on their own page: the sessions signed in, the
 // GitHub identity it trusts and the password that works when GitHub does not.
-export function Security({ site }: { site: string }) {
+export function Security({
+  site,
+  passwordLogin,
+  reloadMe,
+}: {
+  site: string
+  passwordLogin: boolean
+  reloadMe: () => void
+}) {
   const { s, set, save } = useSettings()
   const sessions = useSessions()
   const [password, setPassword] = useState("")
+  const [confirmDisable, setConfirmDisable] = useState(false)
+  const [savingLogin, setSavingLogin] = useState(false)
   // Drawn once both have arrived, so the list does not land late above the
   // cards and push them down.
   if (!s || !sessions.rows) return null
@@ -120,24 +130,72 @@ export function Security({ site }: { site: string }) {
         <Field label="允许登录的 GitHub 用户名" hint="逗号分隔。留空 = 拒绝所有人，不是放行所有人">
           <Input value={String(s.github_allowed_users ?? "")} onChange={(e) => set("github_allowed_users", e.target.value)} placeholder="GitHub 用户名" />
         </Field>
+        <SwitchRow
+          label="允许密码登录"
+          hint="关闭后仅允许 GitHub SSO 登录。请先确认 SSO 可用；故障时需在服务器执行 --reset-password 恢复密码入口。"
+          checked={s.password_login !== "off"}
+          onChange={(on) => set("password_login", on ? "on" : "off")}
+        />
         <div>
           <Button
             size="sm"
-            onClick={() => {
+            disabled={savingLogin}
+            onClick={async () => {
+              const nextOff = s.password_login === "off"
+              if (passwordLogin && nextOff) {
+                setConfirmDisable(true)
+                return
+              }
+              setSavingLogin(true)
+              try {
+                const patch: Record<string, string> = {
+                  password_login: nextOff ? "off" : "on",
+                  github_client_id: String(s.github_client_id ?? ""),
+                  github_allowed_users: String(s.github_allowed_users ?? ""),
+                }
+                if (typeof s.github_client_secret === "string" && s.github_client_secret) {
+                  patch.github_client_secret = s.github_client_secret
+                }
+                if (await save(patch)) reloadMe()
+              } finally {
+                setSavingLogin(false)
+              }
+            }}
+          >
+            保存登录设置
+          </Button>
+        </div>
+      </Card>
+
+      {confirmDisable && (
+        <ConfirmDialog
+          title="仅使用 GitHub 登录"
+          description="保存后将关闭应急密码登录入口。请确认已成功测试 GitHub SSO；故障时需在服务器执行 --reset-password 恢复。"
+          confirmLabel="确认保存"
+          busy={savingLogin}
+          locked={savingLogin}
+          onClose={() => setConfirmDisable(false)}
+          onConfirm={async () => {
+            setSavingLogin(true)
+            try {
               const patch: Record<string, string> = {
+                password_login: "off",
                 github_client_id: String(s.github_client_id ?? ""),
                 github_allowed_users: String(s.github_allowed_users ?? ""),
               }
               if (typeof s.github_client_secret === "string" && s.github_client_secret) {
                 patch.github_client_secret = s.github_client_secret
               }
-              save(patch)
-            }}
-          >
-            保存 GitHub 设置
-          </Button>
-        </div>
-      </Card>
+              if (await save(patch)) {
+                setConfirmDisable(false)
+                reloadMe()
+              }
+            } finally {
+              setSavingLogin(false)
+            }
+          }}
+        />
+      )}
 
       <Card className="gap-4 p-5">
         <div>

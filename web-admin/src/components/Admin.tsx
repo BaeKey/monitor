@@ -31,6 +31,7 @@ export function Admin({
   refresh,
   site,
   refusal,
+  passwordLogin,
   reloadMe,
 }: {
   path: string
@@ -39,6 +40,7 @@ export function Admin({
   refresh: () => void
   site: string
   refusal: string
+  passwordLogin: boolean
   reloadMe: () => void
 }) {
   const { versions, reload } = useVersions()
@@ -95,7 +97,7 @@ export function Admin({
         ) : path === "/admin/themes" ? (
           <Themes />
         ) : path === "/admin/security" ? (
-          <Security site={site} />
+          <Security site={site} passwordLogin={passwordLogin} reloadMe={reloadMe} />
         ) : path === "/admin/settings" ? (
           <SettingsTab onSaved={reloadMe} />
         ) : path === "/admin/update" ? (

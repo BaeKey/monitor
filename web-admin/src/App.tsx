@@ -10,7 +10,14 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { api, provisionRefusal, useNodes } from "@/lib/api"
 
-type Me = { authed: boolean; github: boolean; site_name: string; public_page: boolean; site: string }
+type Me = {
+  authed: boolean
+  github: boolean
+  password_login: boolean
+  site_name: string
+  public_page: boolean
+  site: string
+}
 
 // `/admin` alone is not a page. The hub redirects it to the first section; this
 // applies the same alias where no such redirect ran, and drops a trailing slash
@@ -140,7 +147,11 @@ export default function App() {
   if (!me.authed) {
     return (
       <>
-        <Login github={me.github} onDone={() => { loadMe(); refresh(); go("/admin/nodes") }} />
+        <Login
+          github={me.github}
+          passwordLogin={me.password_login}
+          onDone={() => { loadMe(); refresh(); go("/admin/nodes") }}
+        />
         <Toaster position="top-center" theme={dark ? "dark" : "light"} />
       </>
     )
@@ -197,6 +208,7 @@ export default function App() {
               // Why this page cannot add nodes, measured by the rule the hub applies
               // to the `Origin` it receives; empty when it can.
               refusal={provisionRefusal(location.origin, me.site)}
+              passwordLogin={me.password_login}
               reloadMe={loadMe}
             />
           )}

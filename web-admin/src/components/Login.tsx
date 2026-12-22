@@ -1,4 +1,5 @@
 import { withBase } from "@/lib/base"
+import { clearFailureCookie, loginEntry, parseFailureCookie } from "@/lib/login"
 import { useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -26,22 +27,25 @@ function GithubMark() {
 // shows: a reason left in the browser would surface on a later, unrelated
 // sign-in page, or expire while a failed /api/me is being retried. The Path
 // below must match the one the hub sets (`failure_cookie` in auth.rs).
-const FAILURE_COOKIE = "monitor_login_error"
 let pendingError = callbackError()
 
 function callbackError(): string {
-  const entry = document.cookie.split("; ").find((c) => c.startsWith(`${FAILURE_COOKIE}=`))
-  if (!entry) return ""
-  const secure = location.protocol === "https:" ? "; Secure" : ""
-  document.cookie = `${FAILURE_COOKIE}=; Path=${withBase("/admin")}; Max-Age=0${secure}`
-  try {
-    return decodeURIComponent(entry.slice(FAILURE_COOKIE.length + 1))
-  } catch {
-    return ""
-  }
+  const reason = parseFailureCookie(document.cookie)
+  if (!reason && !document.cookie.split("; ").some((c) => c.startsWith("monitor_login_error="))) return ""
+  document.cookie = clearFailureCookie(withBase("/admin"), location.protocol === "https:")
+  return reason
 }
 
-export function Login({ github, onDone }: { github: boolean; onDone: () => void }) {
+export function Login({
+  github,
+  passwordLogin,
+  onDone,
+}: {
+  github: boolean
+  passwordLogin: boolean
+  onDone: () => void
+}) {
+  const entry = loginEntry(github, passwordLogin)
   const [password, setPassword] = useState("")
   const [error, setError] = useState(pendingError)
   // Shown by this sign-in page only, not by one mounted after signing out.
@@ -73,38 +77,48 @@ export function Login({ github, onDone }: { github: boolean; onDone: () => void 
           <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>
         )}
 
-        {github && (
+        {entry.showGithub && (
           <>
             <Button asChild variant="outline" className="w-full">
               <a href={withBase("/api/auth/github")}>
                 <GithubMark /> 使用 GitHub 登录
               </a>
             </Button>
-            <div className="relative">
-              <Separator />
-              <span className="absolute inset-0 -top-2 mx-auto w-fit bg-card px-2 text-xs text-muted-foreground">
-                或使用应急密码
-              </span>
-            </div>
+            {entry.showDivider && (
+              <div className="relative">
+                <Separator />
+                <span className="absolute inset-0 -top-2 mx-auto w-fit bg-card px-2 text-xs text-muted-foreground">
+                  或使用应急密码
+                </span>
+              </div>
+            )}
           </>
         )}
 
-        <form onSubmit={submit} className="space-y-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="password" className="text-xs">应急密码</Label>
-            <Input
-              id="password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              autoFocus={!github}
-            />
-          </div>
-          <Button type="submit" className="w-full" disabled={busy || !password}>
-            登录
-          </Button>
-        </form>
+        {entry.showPassword && (
+          <form onSubmit={submit} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="password" className="text-xs">应急密码</Label>
+              <Input
+                id="password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                autoFocus={!entry.showGithub}
+              />
+            </div>
+            <Button type="submit" className="w-full" disabled={busy || !password}>
+              登录
+            </Button>
+          </form>
+        )}
+
+        {entry.locked && (
+          <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            当前没有可用的登录方式，请在服务器执行 <code className="font-mono text-xs">--reset-password</code> 恢复密码登录。
+          </p>
+        )}
       </Card>
     </div>
   )
